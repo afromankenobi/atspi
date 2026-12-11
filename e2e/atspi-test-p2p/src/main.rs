@@ -1,6 +1,8 @@
 use atspi::{
 	connection::{AccessibilityConnection, Peer, P2P},
+	proxy::accessible::ObjectRefExt,
 	zbus::names::OwnedBusName,
+	Interface,
 };
 use std::time::Duration;
 use tracing::info;
@@ -33,7 +35,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 		.await
 		.expect("Failed to create accessibility connection");
 
-
 	info!("CI(p2p): Launching child process \"{CHILD_NAME}\"");
 	let mut child_process = launch_child(CHILD_NAME, None, VERBOSITY);
 
@@ -53,7 +54,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 	for _ in 0..40 {
 		tokio::time::sleep(SLEEP_DURATION).await;
 		mapping = bus_names_to_human_readable(&a11y).await;
-		if !a11y.peers().iter().any(|peer| peer.unique_name().as_str() == bus_name.as_str()) && !mapping.iter().any(|(name, _)| *name == bus_name)
+		if !a11y
+			.peers()
+			.iter()
+			.any(|peer| peer.unique_name().as_str() == bus_name.as_str())
+			&& !mapping.iter().any(|(name, _)| *name == bus_name)
 		{
 			break;
 		}
@@ -61,7 +66,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 	print_peers(&a11y.peers(), &mapping);
 
-	assert!(!a11y.peers().iter().any(|peer| peer.unique_name().as_str() == bus_name.as_str()), "gedit is still in the peer list");
+	assert!(
+		!a11y
+			.peers()
+			.iter()
+			.any(|peer| peer.unique_name().as_str() == bus_name.as_str()),
+		"gedit is still in the peer list"
+	);
 	assert!(!mapping.iter().any(|(name, _)| *name == bus_name), "gedit is still in the registry");
 
 	info!("CI(p2p): ✅ Peer removal assertion passed");
@@ -86,11 +97,45 @@ async fn verify_peer_connection(
 			if root.name().await? != *name {
 				return Err("the peer and registry identify different apps".into());
 			}
+			verify_peer_lookup(a11y, &peer, bus_name, name).await?;
 			info!("CI(p2p): Peer insertion and root name verified");
 			return Ok(bus_name.clone());
 		}
 	}
 	Err("gedit did not register as an AT-SPI peer".into())
+}
+
+// Look up an already-running app independently through its bus name and the registry.
+async fn verify_peer_lookup(
+	a11y: &AccessibilityConnection,
+	peer: &Peer,
+	bus_name: &OwnedBusName,
+	name: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+	let discovered = Peer::try_from_bus_name(bus_name.as_ref().clone(), a11y.connection()).await?;
+	if discovered.unique_name() != peer.unique_name() {
+		return Err("discovery and the peer listener returned different peers".into());
+	}
+	let object = a11y
+		.find_by_name(name)
+		.await?
+		.into_iter()
+		.find(|obj| obj.name_as_str() == Some(bus_name.as_str()))
+		.ok_or("the registry lookup did not return the peer's root")?;
+	let interfaces = discovered.proxies(object.path()).await?.interfaces();
+	if !interfaces.contains(Interface::Application) {
+		return Err("the peer root does not expose the Application interface".into());
+	}
+
+	let direct = discovered.as_accessible_proxy(&object).await?;
+	let bus = object.into_accessible_proxy(a11y.connection()).await?;
+	if direct.inner().connection().is_bus() || !bus.inner().connection().is_bus() {
+		return Err("expected one peer connection and one accessibility bus connection".into());
+	}
+	if direct.get_role().await? != bus.get_role().await? {
+		return Err("the peer and the accessibility bus reported different root roles".into());
+	}
+	Ok(())
 }
 
 fn print_peers(peers: &[Peer], mapping: &[(OwnedBusName, String)]) {
