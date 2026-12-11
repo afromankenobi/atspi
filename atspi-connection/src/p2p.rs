@@ -1,17 +1,6 @@
 //! Extends [`crate::AccessibilityConnection`] with lazy peer-to-peer (P2P) capabilities.
 //!
-//! # Considerations on using executors and P2P
-//!
-//! Every connection has a zbus `Executor` instance, on which tasks can be launched. Internally, zbus uses this executor for all sorts of tasks: listening for D-Bus signals,
-//! keeping property caches up to date, handling timeout errors, etc.
-//!
-//! When zbus users use `tokio` (zbus feature "tokio" set), zbus will latch onto the tokio runtime.
-//! The `Executor` instance will be empty and all zbus tasks are run on the user's tokio runtime.
-//! However, when using any other executor (smol, glommio, etc.), each `Connection` will spin up a thread with an `async_executor::Executor`.
-//!
-//! Typically an application will have a single connection, but with P2P, your application will have a connection with each queried application that supports it.
-//! Consequently, on anything but tokio, applications will get an extra thread with an `async_executor` for each connection!
-//! (So picking smol won't necessarily make your application small in the context of P2P.)
+//! Peer discovery and the owner listener use Tokio when enabled and active, or zruntime otherwise.
 
 use atspi_common::{object_ref::ObjectRefOwned, AtspiError, ACCESSIBLE_ROOT_PATH};
 use atspi_proxies::{
@@ -35,6 +24,15 @@ use zbus::{
 };
 
 use crate::AtspiResult;
+
+fn spawn_peer_task(task: impl Future<Output = ()> + Send + 'static) {
+	#[cfg(feature = "tokio")]
+	if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+		runtime.spawn(task);
+		return;
+	}
+	zruntime::spawn(task).detach();
+}
 
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(1);
 
@@ -321,71 +319,65 @@ impl Peers {
 		previous_failures: u32,
 		flight: Arc<Flight>,
 	) {
-		let executor = connection.executor().clone();
 		let connection = connection.clone();
 		let owners = Arc::clone(&self.owners);
-		executor
-			.spawn(
-				async move {
-					let mut cleanup = DiscoveryCleanup {
-						owners: Arc::clone(&owners),
-						owner: owner.clone(),
-						flight: Arc::clone(&flight),
-						armed: true,
-					};
-					// Invalidation finishes the flight; dropping the losing discovery future cancels pending I/O.
-					let result = futures_lite::future::or(
-						async { Some(discover(connection, owner.clone()).await) },
-						async {
-							flight.wait().await;
-							None
-						},
-					)
-					.await;
-					let Some(result) = result else {
-						cleanup.armed = false;
-						return;
-					};
-					{
-						let mut map = owners.lock().expect("peer state lock poisoned");
-						let still_current = matches!(
-							map.get(&owner),
-							Some(OwnerState::Discovering(current)) if Arc::ptr_eq(current, &flight)
-						);
-						if still_current {
-							match result {
-								DiscoveryResult::Ready(peer) => {
-									map.insert(owner, OwnerState::Ready(peer));
-								}
-								DiscoveryResult::Unsupported => {
-									map.insert(owner, OwnerState::Unsupported);
-								}
-								DiscoveryResult::MissingOwner(_) => {
-									map.remove(&owner);
-								}
-								DiscoveryResult::Transient(message) => {
-									#[cfg(feature = "tracing")]
-									tracing::debug!(%owner, %message, "P2P discovery temporarily unavailable");
-									#[cfg(not(feature = "tracing"))]
-									let _ = message;
-									let failures = previous_failures.saturating_add(1);
-									map.insert(
-										owner,
-										OwnerState::Transient {
-											failures,
-											retry_at: Instant::now() + retry_delay(failures),
-										},
-									);
-								}
-							}
+		spawn_peer_task(async move {
+			let mut cleanup = DiscoveryCleanup {
+				owners: Arc::clone(&owners),
+				owner: owner.clone(),
+				flight: Arc::clone(&flight),
+				armed: true,
+			};
+			// Invalidation finishes the flight; dropping the losing discovery future cancels pending I/O.
+			let result = futures_lite::future::or(
+				async { Some(discover(connection, owner.clone()).await) },
+				async {
+					flight.wait().await;
+					None
+				},
+			)
+			.await;
+			let Some(result) = result else {
+				cleanup.armed = false;
+				return;
+			};
+			{
+				let mut map = owners.lock().expect("peer state lock poisoned");
+				let still_current = matches!(
+					map.get(&owner),
+					Some(OwnerState::Discovering(current)) if Arc::ptr_eq(current, &flight)
+				);
+				if still_current {
+					match result {
+						DiscoveryResult::Ready(peer) => {
+							map.insert(owner, OwnerState::Ready(peer));
+						}
+						DiscoveryResult::Unsupported => {
+							map.insert(owner, OwnerState::Unsupported);
+						}
+						DiscoveryResult::MissingOwner(_) => {
+							map.remove(&owner);
+						}
+						DiscoveryResult::Transient(message) => {
+							#[cfg(feature = "tracing")]
+							tracing::debug!(%owner, %message, "P2P discovery temporarily unavailable");
+							#[cfg(not(feature = "tracing"))]
+							let _ = message;
+							let failures = previous_failures.saturating_add(1);
+							map.insert(
+								owner,
+								OwnerState::Transient {
+									failures,
+									retry_at: Instant::now() + retry_delay(failures),
+								},
+							);
 						}
 					}
-					flight.finish();
-					cleanup.armed = false;
-				},
-				"P2PDiscoveryTask",
-			)
-			.detach();
+				}
+			}
+			flight.finish();
+			cleanup.armed = false;
+		});
 	}
 
 	/// Subscribes to `NameOwnerChanged` and spawns a non-blocking task that
@@ -393,27 +385,19 @@ impl Peers {
 	pub(crate) async fn spawn_listener(&self, dbus_proxy: &DBusProxy<'static>) -> AtspiResult<()> {
 		let mut stream = dbus_proxy.receive_name_owner_changed().await?;
 		let peers = self.clone();
-		dbus_proxy
-			.inner()
-			.connection()
-			.executor()
-			.spawn(
-				async move {
-					while let Some(signal) = stream.next().await {
-						let Ok(args) = signal.args() else { continue };
-						if let BusName::Unique(name) = args.name() {
-							if args.new_owner().is_none() {
-								peers.invalidate_owner(name);
-							}
-						}
+		spawn_peer_task(async move {
+			while let Some(signal) = stream.next().await {
+				let Ok(args) = signal.args() else { continue };
+				if let BusName::Unique(name) = args.name() {
+					if args.new_owner().is_none() {
+						peers.invalidate_owner(name);
 					}
-					#[cfg(feature = "tracing")]
-					tracing::warn!("Peer listener task stopped, clearing peer cache.");
-					peers.clear();
-				},
-				"P2PListenerTask",
-			)
-			.detach();
+				}
+			}
+			#[cfg(feature = "tracing")]
+			tracing::warn!("Peer listener task stopped, clearing peer cache.");
+			peers.clear();
+		});
 		Ok(())
 	}
 
