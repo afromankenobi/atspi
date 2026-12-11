@@ -19,8 +19,7 @@ use zbus::{
 	fdo::DBusProxy,
 	names::{BusName, OwnedUniqueName, OwnedWellKnownName, UniqueName},
 	proxy::CacheProperties,
-	zvariant::ObjectPath,
-	Address,
+	Address, ObjectPath,
 };
 
 use crate::AtspiResult;
@@ -124,8 +123,8 @@ impl Peer {
 		path: &ObjectPath<'_>,
 	) -> AtspiResult<atspi_proxies::proxy_ext::Proxies<'_>> {
 		let accessible_proxy = AccessibleProxy::builder(&self.p2p_connection)
-			.path(path.to_owned())?
-			.destination(&self.unique_name)?
+			.path(path.to_owned())
+			.destination(&self.unique_name)
 			.cache_properties(CacheProperties::No)
 			.build()
 			.await?;
@@ -139,8 +138,8 @@ impl Peer {
 	/// In case of an invalid connection.
 	pub async fn as_root_accessible_proxy(&self) -> AtspiResult<AccessibleProxy<'_>> {
 		AccessibleProxy::builder(&self.p2p_connection)
-			.path(ACCESSIBLE_ROOT_PATH)?
-			.destination(&self.unique_name)?
+			.path(ACCESSIBLE_ROOT_PATH)
+			.destination(&self.unique_name)
 			.cache_properties(CacheProperties::No)
 			.build()
 			.await
@@ -156,8 +155,8 @@ impl Peer {
 		obj: &ObjectRefOwned,
 	) -> AtspiResult<AccessibleProxy<'_>> {
 		AccessibleProxy::builder(&self.p2p_connection)
-			.path(obj.path())?
-			.destination(&self.unique_name)?
+			.path(obj.path())
+			.destination(&self.unique_name)
 			.cache_properties(CacheProperties::No)
 			.build()
 			.await
@@ -461,10 +460,7 @@ async fn discover(connection: zbus::Connection, owner: OwnedUniqueName) -> Disco
 }
 
 async fn discover_inner(connection: zbus::Connection, owner: OwnedUniqueName) -> DiscoveryResult {
-	let builder = match ApplicationProxy::builder(&connection).destination(&owner) {
-		Ok(builder) => builder,
-		Err(error) => return DiscoveryResult::Transient(error.to_string()),
-	};
+	let builder = ApplicationProxy::builder(&connection).destination(&owner);
 	let proxy = match builder.cache_properties(CacheProperties::No).build().await {
 		Ok(proxy) => proxy,
 		Err(error) => return DiscoveryResult::Transient(error.to_string()),
@@ -478,11 +474,8 @@ async fn discover_inner(connection: zbus::Connection, owner: OwnedUniqueName) ->
 		Ok(address) => address,
 		Err(error) => return DiscoveryResult::Transient(error.to_string()),
 	};
-	let p2p_connection = match Builder::address(address.clone()) {
-		Ok(builder) => match builder.p2p().build().await {
-			Ok(connection) => connection,
-			Err(error) => return DiscoveryResult::Transient(error.to_string()),
-		},
+	let p2p_connection = match Builder::address(address.clone()).p2p().build().await {
+		Ok(connection) => connection,
 		Err(error) => return DiscoveryResult::Transient(error.to_string()),
 	};
 	DiscoveryResult::Ready(Peer {
@@ -561,7 +554,7 @@ impl P2P for crate::AccessibilityConnection {
 	/// ```rust
 	/// # use tokio_test::block_on;
 	/// use zbus::names::UniqueName;
-	/// use zbus::zvariant::ObjectPath;
+	/// use zbus::ObjectPath;
 	/// use atspi_proxies::accessible::AccessibleProxy;
 	/// use atspi_common::ObjectRef;
 	/// use atspi_connection::{P2P, Peer};
@@ -629,8 +622,8 @@ impl P2P for crate::AccessibilityConnection {
 		let conn = peer.as_ref().map_or_else(|| self.connection(), Peer::connection);
 
 		AccessibleProxy::builder(conn)
-			.destination(owner)?
-			.path(obj.path())?
+			.destination(owner)
+			.path(obj.path())
 			.cache_properties(CacheProperties::No)
 			.build()
 			.await
@@ -689,8 +682,8 @@ impl P2P for crate::AccessibilityConnection {
 		};
 
 		AccessibleProxy::builder(conn)
-			.path(ACCESSIBLE_ROOT_PATH)?
-			.destination(destination.to_owned())?
+			.path(ACCESSIBLE_ROOT_PATH)
+			.destination(destination.to_owned())
 			.cache_properties(CacheProperties::No)
 			.build()
 			.await
