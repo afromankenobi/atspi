@@ -1,6 +1,21 @@
 //! Extends [`crate::AccessibilityConnection`] with lazy peer-to-peer (P2P) capabilities.
 //!
-//! Peer discovery and the owner listener use Tokio when enabled and active, or zruntime otherwise.
+//! # Considerations on using executors and P2P
+//!
+//! [`AccessibilityConnection::new`](crate::AccessibilityConnection::new) keeps the
+//! accessibility bus connection open and listens for owner changes. Discovery opens
+//! a direct connection on the first P2P lookup. Each connected [`Peer`] has its own direct D-Bus connection.
+//! Proxies for objects in that peer reuse the connection, so opening more proxies
+//! for the same application does not open more sockets.
+//!
+//! Each additional peer costs a socket and connection-handling tasks. In zbus 6
+//! those tasks can share a runtime across peers. With the `tokio` feature enabled
+//! and a Tokio runtime active, the connections and the peer listener use Tokio.
+//! Otherwise they use zruntime. For example, when another executor such as smol
+//! drives the application, zbus uses the process-wide shared zruntime. On Linux,
+//! one helper thread can drive that runtime for all those connections. See
+//! [`SharedRuntime::current`](https://docs.rs/zruntime/0.2.4/zruntime/struct.Runtime.html#method.current)
+//! for how zruntime selects and drives the shared runtime.
 
 use atspi_common::{object_ref::ObjectRefOwned, AtspiError, ACCESSIBLE_ROOT_PATH};
 use atspi_proxies::{
