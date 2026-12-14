@@ -31,5 +31,6 @@ zbus           = { workspace = true, features = ["default-rt", "proxy"] }
 zruntime       = { version = "0.2", default-features = false, features = ["runtime", "helper"], optional = true }
 
 [dev-dependencies]
+zbus = { workspace = true, features = ["service"] }
 enumflags2.workspace = true
 tokio-test           = "0.4.2"

@@ -454,13 +454,11 @@ fn retry_delay(failures: u32) -> Duration {
 	})
 }
 
-#[cfg(feature = "tokio")]
 async fn with_timeout<T>(duration: Duration, future: impl Future<Output = T>) -> Option<T> {
-	tokio::time::timeout(duration, future).await.ok()
-}
-
-#[cfg(not(feature = "tokio"))]
-async fn with_timeout<T>(duration: Duration, future: impl Future<Output = T>) -> Option<T> {
+	#[cfg(feature = "tokio")]
+	if tokio::runtime::Handle::try_current().is_ok() {
+		return tokio::time::timeout(duration, future).await.ok();
+	}
 	futures_lite::future::or(async { Some(future.await) }, async {
 		async_io::Timer::after(duration).await;
 		None
@@ -841,14 +839,11 @@ mod tests {
 	) -> (zbus::Connection, Arc<AtomicUsize>) {
 		let probes = Arc::new(AtomicUsize::new(0));
 		let connection = Builder::session()
-			.unwrap()
 			.serve_at(
 				ACCESSIBLE_ROOT_PATH,
 				TestApplication { capability, delay, probes: Arc::clone(&probes) },
 			)
-			.unwrap()
 			.serve_at(ACCESSIBLE_ROOT_PATH, TestAccessible("shared"))
-			.unwrap()
 			.build()
 			.await
 			.unwrap();
@@ -927,10 +922,8 @@ mod tests {
 				let builder = Builder::unix_stream(stream.try_into().unwrap());
 				builder
 					.server(zbus::Guid::generate())
-					.unwrap()
 					.p2p()
 					.serve_at(ACCESSIBLE_ROOT_PATH, TestAccessible("direct"))
-					.unwrap()
 					.build()
 					.await
 					.unwrap()
@@ -1123,7 +1116,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod fallback_tests {
 	use super::*;
 	use atspi_common::ObjectRef;
 
@@ -1132,8 +1125,10 @@ mod tests {
 		zruntime::block_on(async {
 			let a11y = crate::AccessibilityConnection::new().await.unwrap();
 			let registry = a11y.root_accessible_on_registry().await.unwrap();
+			// Activate the registry before looking up its unique bus owner.
+			let expected_role = registry.get_role().await.unwrap();
 			let name = registry.inner().destination();
-			assert!(a11y.get_peer(name).is_none());
+			assert!(a11y.get_peer(name).await.unwrap().is_none());
 			let root = a11y.bus_name_as_root_accessible(name).await.unwrap();
 			assert!(root.inner().connection().is_bus());
 
@@ -1144,7 +1139,8 @@ mod tests {
 			assert!(accessible.inner().connection().is_bus());
 			assert_eq!(accessible.inner().destination().as_str(), object.name_as_str().unwrap());
 			assert_eq!(accessible.inner().path(), object.path());
-			assert_eq!(accessible.get_role().await.unwrap(), root.get_role().await.unwrap());
+			assert_eq!(root.get_role().await.unwrap(), expected_role);
+			assert_eq!(accessible.get_role().await.unwrap(), expected_role);
 		});
 	}
 }
