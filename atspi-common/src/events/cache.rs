@@ -107,7 +107,33 @@ impl MessageConversion<'_> for AddAccessibleEvent {
 	}
 }
 
-impl_msg_conversion_ext_for_target_type_with_specified_body_type!(target: AddAccessibleEvent, body: CacheItem);
+#[cfg(feature = "zbus")]
+impl MessageConversionExt<'_, CacheItem> for AddAccessibleEvent {
+	fn try_from_message(msg: &zbus::Message, hdr: &Header) -> Result<Self, AtspiError> {
+		Self::validate_interface(hdr)?;
+		Self::validate_member(hdr)?;
+		Self::validate_body(msg)?;
+		<Self as MessageConversion>::from_message_unchecked(msg, hdr)
+	}
+
+	// GTK sends one structure. zbus 6.6 distinguishes it from its fields.
+	fn validate_body(msg: &zbus::Message) -> Result<(), AtspiError> {
+		use zbus::Type;
+
+		let body = msg.body();
+		let signature = body.signature();
+		if signature == CacheItem::SIGNATURE || signature == <(CacheItem,)>::SIGNATURE {
+			Ok(())
+		} else {
+			Err(AtspiError::SignatureMatch(format!(
+				"The message signature {} does not match the signal's body signature: {}",
+				signature,
+				CacheItem::SIGNATURE,
+			)))
+		}
+	}
+}
+
 impl_from_dbus_message!(AddAccessibleEvent, Explicit);
 impl_event_properties!(AddAccessibleEvent);
 impl_to_dbus_message!(AddAccessibleEvent);
