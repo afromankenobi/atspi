@@ -198,3 +198,25 @@ impl_msg_conversion_ext_for_target_type_with_specified_body_type!(target: Remove
 impl_from_dbus_message!(RemoveAccessibleEvent, Explicit);
 impl_event_properties!(RemoveAccessibleEvent);
 impl_to_dbus_message!(RemoveAccessibleEvent);
+
+#[cfg(all(test, feature = "zbus"))]
+mod tests {
+	use super::{AddAccessibleEvent, CacheItem};
+	use crate::events::CacheEvents;
+
+	// GTK 4 sends the cache item as one structure argument.
+	fn gtk_add_accessible() -> zbus::Message {
+		zbus::Message::signal("/org/a11y/atspi/cache", "org.a11y.atspi.Cache", "AddAccessible")
+			.sender(":1.5")
+			.build(&(CacheItem::default(),))
+			.unwrap()
+	}
+
+	#[test]
+	fn add_accessible_decodes_single_structure_body() {
+		let msg = gtk_add_accessible();
+		let event = AddAccessibleEvent::try_from(&msg).unwrap();
+		assert_eq!(event.node_added, CacheItem::default());
+		assert!(matches!(CacheEvents::try_from(&msg), Ok(CacheEvents::Add(_))));
+	}
+}
